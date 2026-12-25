@@ -2,8 +2,10 @@
 
 import { midiToFreq, freqToMidi } from './music.js';
 import { createDetector, PitchTracker } from './pitch.js';
+import { chromaOf } from './strum.js';
 
 const FFT = 2048;
+const LONG = 8192; // длинное окно для гитары: различает соседние ноты и не теряет удары между кадрами
 let ctx = null;
 let master = null;
 let wave = null;
@@ -46,7 +48,19 @@ export async function unlock() {
 export const now = () => getCtx().currentTime;
 export const micActive = () => !!(mic.stream && mic.stream.active);
 
-export async function startMic() {
+let micTicket = 0;
+let micOpening = null;
+
+/** Включает микрофон. Повторный вызов во время открытия ждёт то же самое открытие. */
+export function startMic() {
+  if (!micOpening) {
+    const mine = openMic(++micTicket).finally(() => { if (micOpening === mine) micOpening = null; });
+    micOpening = mine;
+  }
+  return micOpening;
+}
+
+async function openMic(ticket) {
   if (micActive()) { await unlock(); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     throw new Error('Браузер не даёт доступ к микрофону. Откройте приложение по HTTPS в Safari.');
@@ -65,6 +79,11 @@ export async function startMic() {
     throw new Error('Не удалось включить микрофон: ' + (e && e.message ? e.message : e));
   }
   const c = await unlock();
+  if (ticket !== micTicket) {
+    // Пока браузер спрашивал разрешение, экран закрыли: микрофон больше не нужен.
+    for (const tr of stream.getTracks()) tr.stop();
+    throw new Error('Включение микрофона отменено.');
+  }
   mic.stream = stream;
   mic.source = c.createMediaStreamSource(stream);
   mic.analyser = c.createAnalyser();
@@ -74,17 +93,26 @@ export async function startMic() {
   mic.sink = c.createGain();
   mic.sink.gain.value = 0;
   mic.analyser.connect(mic.sink);
+  mic.strings = c.createAnalyser();
+  mic.strings.fftSize = LONG;
+  mic.strings.smoothingTimeConstant = 0;
+  mic.source.connect(mic.strings);
+  mic.strings.connect(mic.sink);
   mic.sink.connect(c.destination);
   mic.buf = new Float32Array(FFT);
+  mic.longBuf = new Float32Array(LONG);
+  mic.longDb = new Float32Array(LONG / 2);
   mic.detect = createDetector(c.sampleRate, FFT);
   mic.tracker.reset();
 }
 
 export function stopMic() {
+  micTicket++;
+  micOpening = null;
   if (mic.stream) for (const tr of mic.stream.getTracks()) tr.stop();
   try { mic.source && mic.source.disconnect(); } catch { /* уже отключён */ }
   try { mic.sink && mic.sink.disconnect(); } catch { /* уже отключён */ }
-  mic.stream = mic.source = mic.analyser = mic.sink = null;
+  mic.stream = mic.source = mic.analyser = mic.strings = mic.sink = null;
   setSession('playback');
 }
 
@@ -121,6 +149,22 @@ export function readFrame() {
   const midi = mic.tracker.push(r.freq, r.clarity, r.rms);
   // Середина окна анализа отстоит от «сейчас» на половину буфера.
   return { t: ctx.currentTime - FFT / ctx.sampleRate / 2, midi, rms: r.rms, clarity: r.clarity, raw: r.freq ? freqToMidi(r.freq) : null };
+}
+
+export const sampleRate = () => getCtx().sampleRate;
+
+/** Последние ~170 мс звука для поиска ударов: { buf, t }, t — время последнего отсчёта. */
+export function readStrings() {
+  if (!mic.strings) return null;
+  mic.strings.getFloatTimeDomainData(mic.longBuf);
+  return { buf: mic.longBuf, t: ctx.currentTime };
+}
+
+/** Какие ноты звучат сейчас, 12 чисел; null — тишина. */
+export function readChroma() {
+  if (!mic.strings) return null;
+  mic.strings.getFloatFrequencyData(mic.longDb);
+  return chromaOf(mic.longDb, ctx.sampleRate, LONG);
 }
 
 export function resetTracker() {

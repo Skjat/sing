@@ -10,6 +10,9 @@ import { noteFull, rangeLabel, guessVoiceType } from '../music.js';
 const GOALS = ['Петь чисто, без фальши', 'Расширить диапазон', 'Петь под гитару или фортепиано', 'Увереннее звучать', 'Дольше петь без усталости'];
 const EXPERIENCE = ['Никогда не занимался', 'Пою для себя', 'Занимался с педагогом или в хоре'];
 
+/** Айфон или айпад, открыто во вкладке, а не с иконки. */
+const inSafariTab = () => (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) && !navigator.standalone;
+
 export function onboardingView(root) {
   const data = { goals: new Set(), goalText: '', experience: EXPERIENCE[0], low: null, high: null, matchRate: null, mpt: null };
   let runner = null;
@@ -34,6 +37,9 @@ export function onboardingView(root) {
       h('div.card.warn-card',
         h('h3', 'Главное правило'),
         h('p', 'Пение не должно причинять боль. Першение, хрипота, боль в горле — сразу остановитесь и дайте голосу отдохнуть.')),
+      !redo && inSafariTab() ? h('div.card.note-card',
+        h('h3', 'Сначала установите на экран «Домой»'),
+        h('p', 'Нажмите «Поделиться» → «На экран „Домой“» и начните уже с иконки. У вкладки Safari и у приложения на экране данные хранятся раздельно: диагностику и журнал пришлось бы начинать заново.')) : null,
       h('div.foot', h('button.btn.primary.wide', { onclick: about }, redo ? 'Пройти диагностику заново' : 'Начать')),
       redo ? h('div.foot', h('button.btn.ghost.wide', { onclick: () => go('settings') }, 'Отмена')) : null);
   }

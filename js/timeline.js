@@ -66,6 +66,14 @@ export function estimateSeconds(ex) {
       return ex.rounds * TYPICAL.echoRound;
     case 'perform':
       return 3.8 + ex.phrases.reduce((a, p) => a + p.len + ex.gap, 0);
+    case 'strum': {
+      const beats = ex.lines.reduce((a, l) => a + l.segs.reduce((x, g) => x + g.beats, 0), 0);
+      return 3.2 + ex.passes.length * ((beats + 4) * 60) / ex.bpm + (ex.passes.length - 1) * 5;
+    }
+    case 'dropout':
+      return T.prep + ex.items.reduce((a, it) => a + 3 * it.len + T.breath + 6 * countBeat(it.noteDur) + 0.15 + T.maxLag + 0.9, 0);
+    case 'chordnote':
+      return ex.items.length * 10;
     case 'song':
       return 360;
     case 'range':

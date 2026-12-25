@@ -2,12 +2,13 @@
 
 import * as audio from './audio.js';
 import { Roll } from './roll.js';
-import { h, clear, put, icon, plural } from './ui.js';
+import { h, clear, put, icon, plural, fmtDur } from './ui.js';
 import { noteName, noteFull, centsText } from './music.js';
 import { HoldDetector, segmentNotes, median, percentile } from './pitch.js';
 import { scoreAligned, scoreSustain, summarizeNotes, positionStats, rootStats, foldToOctave, biasText, voicedSeconds } from './scoring.js';
 import { T, patternTimeline, countBeat, estimateSeconds } from './timeline.js';
 import { tipFor, compareWithPrev } from './tips.js';
+import { GUITAR_MODES, GUITAR_LEGEND, guitarLines, guitarDetails, guitarVolume, tempoControl } from './guitar-modes.js';
 
 const r1 = (x) => Math.round(x * 10) / 10;
 const num = (x) => String(x).replace('.', ',');
@@ -257,7 +258,7 @@ function glideMode(ex, api) {
     },
     result() {
       const ok = out.filter(Boolean);
-      if (!ok.length) return { score: 0, m: { reps: 0 }, partial: true };
+      if (!ok.length) return { score: null, m: { reps: 0 }, partial: true };
       const low = Math.min(...ok.map((o) => o.low));
       const high = Math.max(...ok.map((o) => o.high));
       const z = ex.zone;
@@ -674,12 +675,14 @@ function performMode(ex, api) {
   };
 }
 
-const MODES = { pattern: patternMode, sustain: sustainMode, glide: glideMode, match: matchMode, echo: echoMode, exhale: exhaleMode, breath: breathMode, range: rangeMode, perform: performMode };
+const MODES = { pattern: patternMode, sustain: sustainMode, glide: glideMode, match: matchMode, echo: echoMode, exhale: exhaleMode, breath: breathMode, range: rangeMode, perform: performMode, ...GUITAR_MODES };
 
 // ---------- Описание результата ----------
 
 /** Строки результата для показа ученику: [{ label, value }]. */
 export function resultLines(res) {
+  const guitar = guitarLines(res);
+  if (guitar) return guitar;
   const m = res.m || {};
   const L = [];
   const add = (label, value) => { if (value != null && value !== '') L.push({ label, value: String(value) }); };
@@ -742,7 +745,7 @@ export function resultShort(res) {
  */
 export function mountRunner(root, ex, opts = {}) {
   const needsMic = ex.type !== 'breath';
-  const hasRoll = !['breath', 'exhale'].includes(ex.type);
+  const hasRoll = !['breath', 'exhale', 'strum'].includes(ex.type);
   const S = { state: 'idle', frames: [], listening: false, raf: 0, mode: null, startedAt: 0, error: '', result: null };
   let roll = null;
   let statusMain = '';
@@ -849,7 +852,11 @@ export function mountRunner(root, ex, opts = {}) {
   }
 
   async function start() {
+    // Повторное нажатие, пока браузер включает микрофон, ничего не запускает.
+    if (S.state !== 'idle') return;
+    S.state = 'starting';
     S.error = '';
+    render();
     try {
       await audio.unlock();
       if (needsMic) {
@@ -858,10 +865,13 @@ export function mountRunner(root, ex, opts = {}) {
         audio.resetTracker();
       }
     } catch (e) {
+      if (S.state !== 'starting') return;
+      S.state = 'idle';
       S.error = e.message || String(e);
       render();
       return;
     }
+    if (S.state !== 'starting') return; // экран закрыли, пока включался микрофон
     audio.keepAwake(true);
     if (opts.onStart) opts.onStart();
     S.frames = [];
@@ -921,18 +931,21 @@ export function mountRunner(root, ex, opts = {}) {
     clear(el.foot);
     clear(el.body);
 
-    if (S.state === 'idle') {
+    if (S.state === 'idle' || S.state === 'starting') {
+      const waiting = S.state === 'starting';
       put(el.body, 
         h('div.card.how',
           h('div.card-head', h('h3', 'Как выполнять'), h('span.muted', volume())),
           h('ol', (ex.how || []).map((t) => h('li', t))),
           ex.feel ? h('p.feel', ex.feel) : null),
+        ex.bpm ? h('div.card', tempoControl(ex)) : null,
+        GUITAR_LEGEND[ex.type] ? h('details.legend', h('summary', 'Что на экране'), h('ul.plain', GUITAR_LEGEND[ex.type].map((t) => h('li', t)))) : null,
         hasRoll ? h('details.legend',
           h('summary', 'Что на экране'),
           h('ul.plain',
             h('li', ex.refMode === 'own' ? 'Оранжевая полоса — нота, которую нужно спеть.' : 'Бирюзовые полосы — образец, оранжевые — то, что поёте вы.'),
             h('li', 'Линия — ваш голос: зелёная — попали, жёлтая — близко, красная — мимо.'),
-            ['pattern', 'perform'].includes(ex.type) ? h('li', 'Перед вступлением звучат два щелчка: на них вдох, после второго — пойте. Небольшое опоздание оценку не снижает.') : null,
+            ['pattern', 'perform', 'dropout'].includes(ex.type) ? h('li', 'Перед вступлением звучат два щелчка: на них вдох, после второго — пойте. Небольшое опоздание оценку не снижает.') : null,
             h('li', 'Отклонение показано в центах (ц): 100 ц — полутон. Стрелка говорит, куда двигаться.'),
             h('li', 'Полоска микрофона вверху слева загорается, когда приложение вас слышит.'))) : null,
         ex.stretched && ex.type === 'pattern'
@@ -941,19 +954,21 @@ export function mountRunner(root, ex, opts = {}) {
         needsMic && ex.refMode === 'own' && ['pattern', 'sustain', 'match'].includes(ex.type)
           ? h('p.hint', 'Опорный звук — ваш инструмент. Дайте ноте отзвучать перед тем, как петь: микрофон слышит и инструмент.')
           : null,
+        ex.type === 'strum' && ex.headphones ? h('p.hint', 'Режим наушников: щелчки метронома идут всё время.') : null,
         needsMic && ex.headphones && ['pattern', 'perform'].includes(ex.type)
           ? h('p.hint', 'Режим наушников: приложение подыгрывает во время пения.')
           : null,
         S.error ? h('p.error', S.error) : null);
       put(el.foot, 
-        h('button.btn.primary.wide', { onclick: start }, needsMic ? icon('mic') : icon('play'), ' Начать'),
+        h('button.btn.primary.wide', { onclick: start, disabled: waiting }, needsMic ? icon('mic') : icon('play'), waiting && needsMic ? ' Включаю микрофон…' : ' Начать'),
         opts.onSkip ? h('button.btn.ghost', { onclick: () => opts.onSkip() }, 'Пропустить') : null);
     } else if (S.state === 'running') {
       const stage = h('div.run-stage');
       if (hasRoll) stage.append(el.canvas, el.count, el.level, h('div.run-readout', el.note, el.cents));
+      else if (S.mode.el) { stage.classList.add('beats'); stage.append(S.mode.el, el.count, el.level); }
       else if (ex.type === 'breath') stage.append(h('div.breath-wrap', el.circle));
       else stage.append(h('div.breath-wrap', el.circle), el.level);
-      put(el.body, h('div.run-top', el.status, el.sub, el.big), stage, el.dots);
+      put(el.body, h('div.run-top' + (S.mode.el ? '.far' : ''), el.status, el.sub, el.big), stage, el.dots);
       put(el.foot, el.action, h('button.btn.ghost', { onclick: stopEarly }, 'Завершить'));
     } else {
       const res = S.result;
@@ -976,6 +991,8 @@ export function mountRunner(root, ex, opts = {}) {
   }
 
   function resultDetails(res) {
+    const guitar = guitarDetails(res);
+    if (guitar) return guitar;
     const m = res.m || {};
     if (res.type === 'pattern') {
       const tone = (v) => (v >= 75 ? 'ok' : v >= 45 ? 'warn' : 'bad');
@@ -1008,7 +1025,9 @@ export function mountRunner(root, ex, opts = {}) {
 
   /** Объём упражнения до старта: «17 повторов · около 2 мин». */
   function volume() {
-    const min = Math.max(1, Math.round(estimateSeconds(ex) / 60));
+    const sec = estimateSeconds(ex);
+    const min = Math.max(1, Math.round(sec / 60));
+    if (ex.type in GUITAR_MODES) return `${guitarVolume(ex)} · ${sec < 40 ? fmtDur(0) : `около ${min} мин`}`;
     if (ex.free || ex.type === 'range' || ex.type === 'perform' || ex.lyric) return '';
     const count = (n, one, few, many) => `${n} ${plural(n, one, few, many)}`;
     const what = ex.type === 'pattern' ? count(ex.reps.length, 'повтор', 'повтора', 'повторов')

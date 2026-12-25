@@ -1,9 +1,11 @@
 // Прогресс: показатели, графики и журнал занятий.
 
-import { state, streak } from '../store.js';
+import { state, streak, dayKey, saveNow } from '../store.js';
 import { h, sheet, fmtDate, plural, renderText } from '../ui.js';
 import { resultLines, resultShort } from '../runner.js';
 import { noteName } from '../music.js';
+import { hasKey, sessionReviewPrompt } from '../claude.js';
+import { teacherBlock } from './session.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const s = (tag, attrs, ...kids) => {
@@ -117,14 +119,16 @@ function collect() {
   const exhale = [];
   const range = [];
   const hold = [];
+  const beat = [];
   if (state.profile && state.profile.diagnosedAt) {
     range.push({ date: state.profile.diagnosedAt, value: state.profile.low, value2: state.profile.high, diag: true });
   }
   for (const ses of state.sessions) {
-    const scored = (ses.results || []).filter((r) => ['pattern', 'match', 'echo', 'perform'].includes(r.type) && r.score != null && !r.skipped);
+    const scored = (ses.results || []).filter((r) => ['pattern', 'match', 'echo', 'perform', 'dropout', 'chordnote'].includes(r.type) && r.score != null && !r.skipped);
     if (scored.length) acc.push({ date: ses.date, value: Math.round(scored.reduce((a, r) => a + r.score, 0) / scored.length) });
     for (const r of ses.results || []) {
       if (r.skipped || !r.m) continue;
+      if (r.type === 'strum' && r.beatMs != null) beat.push({ date: ses.date, value: r.beatMs });
       if (r.type === 'exhale' && r.m.bestSec > 0) exhale.push({ date: ses.date, value: r.m.bestSec });
       if (r.type === 'sustain' && r.m.bestHeldSec > 0 && r.m.avgStdCents != null) hold.push({ date: ses.date, value: r.m.avgStdCents });
     }
@@ -137,7 +141,7 @@ function collect() {
   const byDay = (arr, better) => {
     const map = new Map();
     for (const p of arr) {
-      const k = p.date.slice(0, 10);
+      const k = dayKey(p.date);
       const cur = map.get(k);
       if (!cur || better(p, cur)) map.set(k, p);
     }
@@ -147,8 +151,19 @@ function collect() {
     acc: byDay(acc, (a, b) => a.value > b.value),
     exhale: byDay(exhale, (a, b) => a.value > b.value),
     hold: byDay(hold, (a, b) => a.value < b.value),
+    beat: byDay(beat, (a, b) => a.value < b.value),
     range: byDay(range, (a, b) => a.value2 - a.value > b.value2 - b.value),
   };
+}
+
+function askReview(ses) {
+  const box = h('div');
+  const btn = h('button.btn', {
+    onclick: () => box.replaceChildren(h('h4', 'Разбор учителя'),
+      teacherBlock(ses.id, sessionReviewPrompt(ses), (text) => { ses.review = text; saveNow(); }).el),
+  }, 'Запросить разбор учителя');
+  box.append(btn);
+  return box;
 }
 
 function sessionSheet(ses) {
@@ -158,7 +173,8 @@ function sessionSheet(ses) {
     (ses.results || []).map((r) => h('div.res-block',
       h('div.card-head', h('strong', r.title), r.score != null ? h('b', { class: r.score >= 75 ? 'ok' : r.score >= 45 ? 'warn' : 'bad' }, `${r.score}%`) : null),
       r.skipped ? h('p.muted', 'Пропущено') : h('dl', resultLines(r).map((l) => [h('dt', l.label), h('dd', l.value)])))),
-    ses.review ? [h('h4', 'Разбор учителя'), renderText(ses.review)] : null));
+    ses.review ? [h('h4', 'Разбор учителя'), renderText(ses.review)] : null,
+    !ses.review && ses.kind === 'session' && hasKey() ? askReview(ses) : null));
 }
 
 export function progressView(root) {
@@ -200,6 +216,10 @@ export function progressView(root) {
       title: 'Ровность тянущейся ноты', sub: 'разброс в центах, меньше — лучше', points: data.hold,
       fmt: (p) => `${p.value} ц`, yFmt: (v) => `${v}`,
     }),
+    data.beat.length ? lineChart({
+      title: 'Неровность боя с голосом', sub: 'в миллисекундах, меньше — лучше', points: data.beat,
+      fmt: (p) => `${p.value} мс`, yFmt: (v) => `${v}`,
+    }) : null,
     h('section.stage',
       h('h3.stage-title', 'Журнал'),
       state.sessions.length

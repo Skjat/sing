@@ -2,6 +2,7 @@
 
 import { noteFull, noteName, INTERVALS } from './music.js';
 import { T, repSeconds, estimateSeconds } from './timeline.js';
+import { resolveGuitar, nextGuitarId, GUITAR_IDS } from './guitar.js';
 
 const FIVE = [0, 2, 4, 5, 7, 5, 4, 2, 0];
 const ARP8 = [0, 4, 7, 12, 7, 4, 0];
@@ -197,6 +198,37 @@ export const LIB = {
       'Спойте второй звук сами, затем сверьтесь с ответом.'],
     feel: 'Широкий скачок берите сверху, заранее представив ноту.',
   },
+  'gtr-note': {
+    title: 'Нота из аккорда', cat: 'Гитара', type: 'chordnote', rounds: 9, zone: [0.15, 0.75],
+    how: ['Возьмите на гитаре аккорд, который назовёт приложение, — один удар по всем струнам.',
+      'Послушайте его и заглушите струны ладонью.',
+      'Спойте нужный звук на «а». Сначала это основной тон, потом квинта и терция.'],
+    feel: 'Так находят первую ноту песни: аккорд уже содержит её, нужно только услышать. Октава значения не имеет.',
+  },
+  'gtr-pulse': {
+    title: 'Бой и голос', cat: 'Гитара', type: 'strum', single: true, zone: [0.2, 0.6],
+    passes: [
+      { label: 'Только бой', voice: false, how: 'Один удар вниз на каждую долю, ровно, как шаги.' },
+      { label: 'Бой и ровное «а»', voice: true, how: 'Тот же бой, а голос тянет «а» на ноте {ноты}. Вдох — когда нужно, рука не останавливается.' },
+      { label: 'Бой и слова', voice: true, how: 'На той же ноте пойте любой стишок или скороговорку. Слова идут по-своему, рука — по-своему.' },
+    ],
+    how: ['Держите один аккорд и бейте по струнам на каждую долю.', 'Проход первый — без голоса, второй — с протяжным звуком, третий — со словами.', 'Приложение сравнит ровность боя: так видно, насколько голос отвлекает руку.'],
+    feel: 'Рука от локтя качается сама, как маятник, даже когда не бьёт. Если сбились, не останавливайтесь: ловите следующую долю.',
+  },
+  'gtr-change': {
+    title: 'Смена аккордов под голос', cat: 'Гитара', type: 'strum', zone: [0.2, 0.6],
+    passes: [
+      { label: 'Аккорды без голоса', voice: false, how: 'Четыре удара на аккорд. Новый аккорд должен прозвучать на «раз».' },
+      { label: 'Аккорды и голос', voice: true, how: 'Те же аккорды, голос тянет «а» на основном тоне каждого: {ноты}.' },
+    ],
+    how: ['Играйте по четыре удара на каждый аккорд, экран показывает текущий и следующий.', 'Во втором проходе добавьте голос: он меняет ноту вместе с аккордом.', 'Приложение покажет, какая смена запаздывает.'],
+    feel: 'Снимайте пальцы на последнем ударе такта и готовьте следующий аккорд заранее. Голос тянется через смену и её не слышит.',
+  },
+  'gtr-drop': {
+    title: 'Гитара молчит', cat: 'Гитара', type: 'dropout', rounds: 6, noteDur: 0.65, zone: [0.1, 0.7],
+    how: ['Послушайте попевку из пяти звуков аккорда.', 'После двух щелчков играйте аккорд и пойте её на «ма».', 'Заглушите струны и ещё через четыре щелчка спойте то же самое одним голосом. Оценивается именно этот повтор.'],
+    feel: 'Под гитарой легко не заметить, что голос уплыл. Без неё сразу слышно, держите вы высоту сами или идёте за инструментом.',
+  },
   song: {
     title: 'Работа над песней', cat: 'Песня', type: 'song',
     how: ['Откройте песню и поработайте над двумя-тремя фразами.',
@@ -274,6 +306,10 @@ export function sessionItems(st) {
   let ids = (ov && ov.week === week && Array.isArray(ov.session) ? ov.session : WEEKS[week - 1].session).filter((id) => LIB[id]);
   if (!ids.length) ids = WEEKS[week - 1].session.slice();
   ids = ids.filter((id) => id !== 'song');
+  if (st.settings.guitarDaily && !ids.some((id) => GUITAR_IDS.includes(id))) {
+    const at = ids.lastIndexOf('cooldown');
+    ids.splice(at >= 0 ? at : ids.length, 0, nextGuitarId(st.sessions || []));
+  }
   if (st.songs.length) {
     const at = ids.lastIndexOf('cooldown');
     if (at >= 0) ids.splice(at, 0, 'song');
@@ -353,6 +389,8 @@ export function resolve(id, st, week = st.plan.week) {
     const n = def.count || 3;
     ex.notes = [];
     for (let i = 0; i < n; i++) ex.notes.push(Math.round(zone.lo + ((zone.hi - zone.lo) * i) / Math.max(1, n - 1)));
+  } else if (['strum', 'dropout', 'chordnote'].includes(def.type)) {
+    resolveGuitar(ex, st, zone);
   } else if (def.type === 'glide') {
     ex.zone = zone;
   } else if (def.type === 'match') {

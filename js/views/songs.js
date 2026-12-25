@@ -5,7 +5,8 @@ import { h, clear, put, go, sheet, toast, confirmSheet, icon, fmtDate, renderTex
 import * as audio from '../audio.js';
 import { Roll } from '../roll.js';
 import { mountRunner } from '../runner.js';
-import { parseSong, chordSegments, chordTimeline, uniquePhrases, capoHint } from '../songparse.js';
+import { parseSong, chordSegments, chordTimeline, uniquePhrases } from '../songparse.js';
+import { bestCapo, songChords, chordEffort } from '../guitar.js';
 import { segmentNotes, normalizeMelody } from '../pitch.js';
 import { noteName, rangeLabel, chordMidis, transposeChord } from '../music.js';
 import { toleranceFor } from '../curriculum.js';
@@ -51,6 +52,8 @@ export function songsView(root) {
     root.append(h('div.page',
       h('header.top', h('div', h('small.muted', 'Репертуар'), h('h1', 'Песни')),
         h('button.icon-btn', { onclick: add, 'aria-label': 'Добавить песню' }, icon('plus'))),
+      h('button.row-btn.feature', { onclick: () => go('guitar') },
+        icon('guitar'), h('span.grow', h('strong', 'Пение под гитару'), h('span.muted', 'Совместить бой, аккорды и голос: упражнения и песня по шагам'))),
       state.songs.length
         ? h('div.list', state.songs.map((s) => {
           const parsed = parseSong(s.text);
@@ -68,7 +71,9 @@ export function songsView(root) {
   };
   function add() {
     editSheet(null, (data) => {
-      const song = { id: uid(), ...data, transpose: 0, octave: 0, melodies: {}, results: [], takes: [], review: '', createdAt: new Date().toISOString() };
+      // Если в подборе указан каподастр, записанные аккорды — это аппликатуры, а звучат они выше.
+      const { capo } = parseSong(data.text);
+      const song = { id: uid(), ...data, transpose: capo, capo, octave: 0, melodies: {}, results: [], takes: [], review: '', createdAt: new Date().toISOString() };
       state.songs.push(song);
       if (!state.activeSongId) state.activeSongId = song.id;
       saveNow();
@@ -86,8 +91,10 @@ export function songView(root, id) {
   let takeUrl = null;
   let teacher = null;
   let scrollTimer = 0;
+  let screen = 0; // номер текущего экрана внутри песни
 
   const stopAll = () => {
+    screen++;
     if (runner) { runner.destroy(); runner = null; }
     cancelAnimationFrame(raf);
     clearInterval(scrollTimer);
@@ -105,7 +112,17 @@ export function songView(root, id) {
   };
   const lastResult = (key) => [...song.results].reverse().find((r) => r.key === key);
 
+  /** Аккорды, которые берут руки: с учётом тональности и каподастра. */
+  const hands = () => song.transpose - (song.capo || 0);
+
   // ---------- Главный экран песни ----------
+
+  /** Перерисовывает страницу песни, не сбивая прокрутку. */
+  function refresh() {
+    const top = root.scrollTop;
+    main();
+    root.scrollTop = top;
+  }
 
   function main() {
     stopAll();
@@ -116,6 +133,9 @@ export function songView(root, id) {
     const prof = state.profile;
     const s = shiftOf(song);
     const inSession = state.draft && state.draft.date === dayKey() && state.draft.ids[state.draft.results.length] === 'song';
+    const chords = songChords(p);
+    const easy = bestCapo(chords, song.transpose, p.german);
+    const hardNow = new Set(chords.map((c) => transposeChord(c, hands(), p.german)).filter((c) => chordEffort(c, p.german))).size;
     const phraseCount = uniquePhrases(p).length;
     const ready = uniquePhrases(p).filter((l) => song.melodies[l.key]).length;
 
@@ -159,35 +179,45 @@ export function songView(root, id) {
       h('div.card',
         stepper('Тональность', song.transpose === 0 ? 'исходная' : (song.transpose > 0 ? '+' : '') + song.transpose, (d) => {
           song.transpose = Math.max(-11, Math.min(11, song.transpose + d));
-          saveNow(); main();
+          saveNow(); refresh();
         }),
+        chords.length ? stepper('Каподастр', song.capo ? `${song.capo} лад` : 'нет', (d) => {
+          song.capo = Math.max(0, Math.min(9, (song.capo || 0) + d));
+          saveNow(); refresh();
+        }) : null,
+        chords.length && easy.capo !== (song.capo || 0) && easy.hard < hardNow
+          ? h('p.hint', `С каподастром на ${easy.capo || 'нулевом'} ладу играть проще: ${easy.shapes.slice(0, 6).join(', ')}. `,
+            h('a', { href: '#', onclick: (e) => { e.preventDefault(); song.capo = easy.capo; saveNow(); refresh(); } }, 'Поставить'))
+          : null,
         rr ? stepper('Октава мелодии', song.octave === 0 ? '0' : (song.octave > 0 ? '+' : '') + song.octave, (d) => {
           song.octave = Math.max(-2, Math.min(2, song.octave + d));
-          saveNow(); main();
+          saveNow(); refresh();
         }) : null,
         fit(),
-        rr ? h('button.btn.ghost.sm', { onclick: autoKey }, 'Подобрать под мой голос') : null,
-        song.transpose > 0 && capoHint(song.transpose) ? h('p.hint', capoHint(song.transpose)) : null),
+        rr ? h('button.btn.ghost.sm', { onclick: autoKey }, 'Подобрать под мой голос') : null,),
 
       h('div.card',
         h('h3', 'Петь целиком'),
         h('div.row',
           h('button.btn.primary', { disabled: !ready, onclick: perform }, 'С оценкой'),
           h('button.btn', { onclick: prompter }, 'Под свой аккомпанемент')),
+        chords.length ? h('button.btn.wide', { onclick: () => go('guitar/' + song.id) }, icon('guitar'), ' Разучить с гитарой по шагам') : null,
         h('p.muted', ready
           ? `С оценкой: без инструмента, приложение считает попадание (мелодия есть у ${ready} из ${phraseCount} фраз). Под аккомпанемент: текст и аккорды перед глазами, без оценки.`
           : 'Режим с оценкой откроется, когда будет записана мелодия хотя бы одной фразы.'),
         takeBox),
 
       h('div.card.sheet-card',
-        h('div.card-head', h('h3', 'Текст'), h('span.muted', 'нажмите на строку')),
+        h('div.card-head', h('h3', 'Текст'), h('span.muted', '♪ мелодия есть · ○ нет')),
+        h('p.muted', 'Нажмите на строку, чтобы записать её мелодию или разучить.'),
         p.lines.map((l) => {
           if (l.type === 'section') return h('h4.sec', l.text);
           if (l.type === 'break') return h('div.gap');
-          if (l.type === 'chords') return h('div.chord-only', l.chords.map((c) => h('span.ch', transposeChord(c.chord, song.transpose, p.german))));
+          if (l.type === 'note') return h('p.muted', l.text);
+          if (l.type === 'chords') return h('div.chord-only', l.chords.map((c) => h('span.ch', transposeChord(c.chord, hands(), p.german))));
           const res = lastResult(l.key);
           return h('button.phrase', { onclick: () => phraseSheet(l, p) },
-            h('span.segs', segNodes(l, song.transpose, p.german)),
+            h('span.segs', segNodes(l, hands(), p.german)),
             h('span.mark', { class: song.melodies[l.key] ? 'has' : '' }, res ? h('b', { class: cls(res.hitRate) }, `${res.hitRate}%`) : (song.melodies[l.key] ? '♪' : '○')));
         })),
 
@@ -197,15 +227,15 @@ export function songView(root, id) {
         h('button.btn.ghost', {
           onclick: (e) => {
             e.target.hidden = true;
-            if (teacher) teacher.abort();
-            teacher = teacherBlock(songReviewPrompt(song), (text) => { song.review = text; saveNow(); });
+            if (teacher) teacher.detach();
+            teacher = teacherBlock('song-' + song.id, songReviewPrompt(song), (text) => { song.review = text; saveNow(); });
             clear(teacherBox).append(teacher.el);
           },
         }, song.review ? 'Запросить заново' : 'Запросить разбор')),
 
       h('div.row',
         state.activeSongId !== song.id
-          ? h('button.btn.ghost', { onclick: () => { state.activeSongId = song.id; saveNow(); toast('Песня добавлена в занятие'); main(); } }, 'Сделать песней занятия')
+          ? h('button.btn.ghost', { onclick: () => { state.activeSongId = song.id; saveNow(); toast('Песня добавлена в занятие'); refresh(); } }, 'Сделать песней занятия')
           : h('span.muted', 'Эта песня входит в ежедневное занятие'),
         h('button.btn.ghost.danger', { onclick: remove }, 'Удалить'))));
   }
@@ -258,7 +288,7 @@ export function songView(root, id) {
       }));
       return h('div',
         h('p.lyric', line.lyrics),
-        line.chords.length ? h('p.muted', line.chords.map((c) => transposeChord(c.chord, song.transpose, p.german)).join('  ')) : null,
+        line.chords.length ? h('p.muted', line.chords.map((c) => transposeChord(c.chord, hands(), p.german)).join('  ')) : null,
         mel
           ? [
             h('div.chips', mel.map((n) => h('span.chip', noteName(n.midi)))),
@@ -279,8 +309,12 @@ export function songView(root, id) {
 
   // ---------- Запись мелодии ----------
 
-  function record(line) {
+  function record(line, autoStart = false) {
     stopAll();
+    const mine = screen;
+    const queue = uniquePhrases(parsed());
+    const next = queue.slice(queue.findIndex((l) => l.key === line.key) + 1).concat(queue).find((l) => l.key !== line.key && !song.melodies[l.key]);
+    const number = `${queue.findIndex((l) => l.key === line.key) + 1}/${queue.length}`;
     let frames = [];
     let notes = [];
     let center = 60;
@@ -297,7 +331,7 @@ export function songView(root, id) {
         h('header.run-head',
           h('button.icon-btn', { onclick: main, 'aria-label': 'Закрыть' }, icon('back')),
           h('div.run-title', h('small', song.title), h('strong', 'Запись мелодии')),
-          h('span.run-step', '')),
+          h('span.run-step', number)),
         ...children));
     };
 
@@ -317,15 +351,25 @@ export function songView(root, id) {
       frame(body, foot);
     };
 
+    let starting = false;
     const start = async () => {
+      if (starting) return;
+      starting = true;
       try {
         await audio.startMic();
         await audio.calibrate(0.4);
         audio.resetTracker();
-      } catch (e) { idle(e.message); return; }
+      } catch (e) {
+        starting = false;
+        if (mine === screen) idle(e.message);
+        return;
+      }
+      starting = false;
+      if (mine !== screen) return; // пока включался микрофон, ушли на другой экран
       audio.keepAwake(true);
       frames = [];
       put(clear(body), h('div.run-top', status, sub), h('div.run-stage', canvas, h('div.run-readout', noteEl)));
+      foot.classList.remove('col');
       put(clear(foot), h('button.btn.primary.wide', { onclick: stop }, 'Стоп'));
       frame(body, foot);
       status.textContent = 'Играйте фразу';
@@ -353,25 +397,28 @@ export function songView(root, id) {
       review();
     };
 
+    const save = () => {
+      song.melodies[line.key] = notes.map((n) => ({ midi: n.midi - song.transpose, start: n.start, dur: n.dur }));
+      saveNow();
+      toast('Мелодия сохранена');
+    };
+
     const review = () => {
       const chips = h('div.chips.edit', notes.map((n, i) => h('button.chip', { onclick: () => editNote(i) }, noteName(n.midi))));
-      put(clear(body), 
+      put(clear(body),
         h('p.lyric', line.lyrics),
+        next && notes.length ? h('p.muted', `Дальше: «${next.lyrics}». Запись начнётся сразу.`) : null,
         notes.length
           ? h('div.card', h('h3', `Распознано нот: ${notes.length}`), chips,
             h('p.muted', 'Нажмите на ноту, чтобы поправить или удалить её. Прослушайте результат: он должен совпадать с мелодией.'))
           : h('p.error', 'Ноты не распознаны. Играйте чуть громче и ближе к телефону, по одной ноте.'));
-      put(clear(foot), 
-        notes.length ? h('button.btn', { onclick: async () => { await audio.unlock(); audio.stopSound(); audio.playNotes(notes, audio.now() + 0.1, 0.6); } }, icon('play'), ' Прослушать') : null,
-        notes.length ? h('button.btn.primary', {
-          onclick: () => {
-            song.melodies[line.key] = notes.map((n) => ({ midi: n.midi - song.transpose, start: n.start, dur: n.dur }));
-            saveNow();
-            toast('Мелодия сохранена');
-            main();
-          },
-        }, 'Сохранить') : null,
-        h('button.btn.ghost', { onclick: () => idle() }, 'Заново'));
+      const listen = h('button.btn', { onclick: async () => { await audio.unlock(); audio.stopSound(); audio.playNotes(notes, audio.now() + 0.1, 0.6); } }, icon('play'), ' Прослушать');
+      const again = h('button.btn.ghost', { onclick: start }, 'Заново');
+      foot.classList.add('col');
+      put(clear(foot),
+        notes.length ? h('div.row', listen, again) : again,
+        notes.length ? h('button.btn.primary.wide', { onclick: () => { save(); if (next) record(next, true); else main(); } }, next ? 'Сохранить и дальше' : 'Сохранить') : null,
+        notes.length && next ? h('button.btn.ghost.wide', { onclick: () => { save(); main(); } }, 'Сохранить и выйти') : null);
       frame(body, foot);
     };
 
@@ -391,6 +438,7 @@ export function songView(root, id) {
     };
 
     idle();
+    if (autoStart) start();
   }
 
   // ---------- Разучивание фразы ----------
@@ -479,8 +527,9 @@ export function songView(root, id) {
     const scroller = h('div.prompter', p.lines.map((l) => {
       if (l.type === 'section') return h('h4.sec', l.text);
       if (l.type === 'break') return h('div.gap');
-      if (l.type === 'chords') return h('div.chord-only', l.chords.map((c) => h('span.ch', transposeChord(c.chord, song.transpose, p.german))));
-      return h('div.phrase.big', h('span.segs', segNodes(l, song.transpose, p.german)));
+      if (l.type === 'note') return h('p.muted', l.text);
+      if (l.type === 'chords') return h('div.chord-only', l.chords.map((c) => h('span.ch', transposeChord(c.chord, hands(), p.german))));
+      return h('div.phrase.big', h('span.segs', segNodes(l, hands(), p.german)));
     }), h('div.gap.tall'));
     const recBtn = h('button.btn', { onclick: toggleRec }, icon('mic'), ' Записать');
     const speedSeg = h('div.seg', [[0, 'Стоп'], [12, 'Медленно'], [22, 'Средне'], [36, 'Быстро']].map(([v, label]) => {
@@ -565,7 +614,7 @@ export function songView(root, id) {
     stopAll();
     audio.stopRecording();
     audio.stopMic();
-    if (teacher) teacher.abort();
+    if (teacher) teacher.detach();
     if (takeUrl) URL.revokeObjectURL(takeUrl);
   };
 }

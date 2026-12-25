@@ -1,10 +1,17 @@
 // Разбор текста песни с аккордами. Чистые функции.
 // Понимает аккорды строкой над словами и запись в квадратных скобках: [Am]слова.
 
-import { isChord, parseChord, transposeChord } from './music.js';
+import { isChord, transposeChord } from './music.js';
 
-const SECTION_RE = /^[\[(]?\s*(куплет|припев|проигрыш|вступление|интро|бридж|кода|соло|запев|переход|финал|verse|chorus|bridge|intro|outro|solo|pre-?chorus|interlude)(?![a-zа-яё])[^a-zа-яё]*[\])]?\s*:?\s*$/i;
-const FILLER_RE = /^(\||\|\||\/|-|—|%|x\d+|\(x\d+\)|\d+x|n\.?c\.?|\*+)$/i;
+const LABELS = 'куплет|припев|проигрыш|вступление|интро|бридж|кода|соло|запев|переход|финал|концовка|verse|pre-?chorus|chorus|bridge|intro|outro|solo|interlude';
+// Название раздела с номером и повтором: «1 куплет», «Припев (2 раза)», «Verse 1», «Припев x2».
+const LABEL = `(?:\\d+\\s*(?:-?(?:й|ый|ой))?\\s+)?(?:${LABELS})(?![a-zа-яё])[^a-zа-яё:]*(?:(?:раза?|р|[xх×])[^a-zа-яё:]*)?`;
+const SECTION_RE = new RegExp(`^[\\[(]?\\s*${LABEL}\\s*:?\\s*[\\])]?\\s*:?\\s*$`, 'i');
+const LABELED_RE = new RegExp(`^(\\s*[\\[(]?\\s*${LABEL}[\\])]?\\s*:\\s*)(\\S.*)$`, 'i');
+const FILLER_RE = /^(\||\|\||\/|-|–|—|%|[xх×]\d+|\([xх×]\d+\)|\d+[xх×]|n\.?c\.?|\*+|\d+р\.?|\(\d+р\.?\))$/i;
+const TAB_RE = /^\s*(?:[a-h][#b]?)?\s*\|?[-\d|hpbrx~\\/()^. ]*-{2,}[-\d|hpbrx~\\/()^. ]*$/i;
+const NOTE_RE = /^\s*(?:бой|перебор|ритм|размер|темп|тональность|строй|tuning|key|tempo|strumming)\s*[:=–-]/i;
+const CAPO_RE = /^\s*(?:capo|каподастр|капо)(?![a-zа-яё])\D{0,20}(\d{1,2})?\D{0,12}$/i;
 
 const tokens = (line) => {
   const out = [];
@@ -14,16 +21,43 @@ const tokens = (line) => {
   return out;
 };
 
-function isChordLine(line) {
-  const ts = tokens(line);
-  if (!ts.length) return false;
-  let chords = 0;
-  for (const t of ts) {
-    if (isChord(t.text)) chords++;
-    else if (!FILLER_RE.test(t.text)) return false;
+// Русские буквы, неотличимые на вид от латинских: в подборах их часто набирают вперемешку.
+const LOOKALIKE = { 'А': 'A', 'В': 'B', 'С': 'C', 'Е': 'E', 'Н': 'H', 'м': 'm', 'М': 'M' };
+const latin = (t) => t.replace(/[АВСЕНмМ]/g, (c) => LOOKALIKE[c]);
+
+/** Аккорды из одного слова строки: «Am», «(Am)», «Am-F-C», «Am,». null — это не аккорды. */
+function chordsOfToken(tok) {
+  const whole = latin(tok.text);
+  if (isChord(whole)) return [{ pos: tok.pos, chord: whole }];
+  const lead = /^[([|,]+/.exec(whole);
+  const from = lead ? lead[0].length : 0;
+  const core = whole.slice(from).replace(/[)\]|,;.*]+$/, '');
+  if (core && isChord(core)) return [{ pos: tok.pos + from, chord: core }];
+  const out = [];
+  const re = /[^-–—|,]+/g;
+  let m;
+  while ((m = re.exec(core))) {
+    if (!isChord(m[0])) return null;
+    out.push({ pos: tok.pos + from + m.index, chord: m[0] });
   }
-  return chords > 0;
+  return out.length > 1 ? out : null;
 }
+
+/** Аккорды строки, если в ней только они, иначе null. */
+function chordLine(line) {
+  const ts = tokens(line);
+  // Одинокая русская «А» или «С» — это слово, а не аккорд.
+  if (ts.length === 1 && /^[АВСЕН]$/.test(ts[0].text)) return null;
+  const out = [];
+  for (const t of ts) {
+    const found = chordsOfToken(t);
+    if (found) out.push(...found);
+    else if (!FILLER_RE.test(t.text)) return null;
+  }
+  return out.length ? out : null;
+}
+
+const isService = (line) => TAB_RE.test(line) || NOTE_RE.test(line) || CAPO_RE.test(line);
 
 function parseInline(line) {
   // «[Am]Слова [C]песни» → слова без скобок и позиции аккордов.
@@ -34,10 +68,11 @@ function parseInline(line) {
   let m;
   let found = false;
   while ((m = re.exec(line))) {
-    if (!isChord(m[1])) continue;
+    const chord = latin(m[1].trim());
+    if (!isChord(chord)) continue;
     found = true;
     lyrics += line.slice(last, m.index);
-    chords.push({ pos: lyrics.length, chord: m[1].trim() });
+    chords.push({ pos: lyrics.length, chord });
     last = m.index + m[0].length;
   }
   if (!found) return null;
@@ -49,63 +84,108 @@ function parseInline(line) {
 export const phraseKey = (lyrics) =>
   lyrics.toLowerCase().replace(/[^a-zа-яё0-9]+/gi, ' ').trim();
 
+const cleanLabel = (t) => {
+  const v = t.trim().replace(/\s*:\s*$/, '');
+  const m = /^[[(]\s*(.*?)\s*[\])]$/.exec(v);
+  return (m ? m[1] : v).replace(/\s*:\s*$/, '');
+};
+
+/** «Припев: Am G» и «Припев: слова» — это раздел и ещё одна строка. */
+function splitLabels(src) {
+  const out = [];
+  for (const line of src) {
+    const m = SECTION_RE.test(line.trim()) ? null : LABELED_RE.exec(line);
+    if (!m) { out.push({ text: line }); continue; }
+    // Отступ сохраняет положение слов под аккордами предыдущей строки.
+    const rest = { text: ' '.repeat(m[1].length) + m[2], label: cleanLabel(m[1]) };
+    const prev = out[out.length - 1];
+    const overWords = prev && chordLine(prev.text) && !chordLine(m[2]);
+    if (overWords) out.splice(out.length - 1, 0, { text: rest.label });
+    else out.push({ text: rest.label });
+    out.push(rest);
+  }
+  return out;
+}
+
 /**
- * Возвращает { lines, german }.
- * lines: { type: 'section', text } | { type: 'break' } |
+ * Возвращает { lines, german, capo }.
+ * lines: { type: 'section', text } | { type: 'break' } | { type: 'note', text } |
  *        { type: 'line', lyrics, chords: [{ pos, chord }], key } |
  *        { type: 'chords', chords: [{ pos, chord }] }
  */
 export function parseSong(text) {
-  const src = String(text || '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n').map((l) => l.replace(/\s+$/, ''));
+  const src = splitLabels(String(text || '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n').map((l) => l.replace(/\s+$/, '')));
   const lines = [];
   let german = false;
+  let capo = 0;
 
   const noteGerman = (chords) => {
     for (const c of chords) if (/^H/.test(c.chord) || /\/H/.test(c.chord)) german = true;
   };
+  const words = (item, lyrics, chords) => {
+    const line = { type: 'line', lyrics, chords, key: phraseKey(lyrics) };
+    // Раньше название раздела попадало в слова: по старому ключу находим записанную мелодию.
+    if (item.label) line.oldKey = phraseKey(`${item.label} ${lyrics}`);
+    lines.push(line);
+  };
 
   for (let i = 0; i < src.length; i++) {
-    const line = src[i];
+    const line = src[i].text;
     if (!line.trim()) {
       if (lines.length && lines[lines.length - 1].type !== 'break') lines.push({ type: 'break' });
       continue;
     }
     if (SECTION_RE.test(line.trim())) {
-      lines.push({ type: 'section', text: line.trim().replace(/^[\[(]\s*|\s*[\])]$/g, '').replace(/:$/, '') });
+      lines.push({ type: 'section', text: cleanLabel(line) });
       continue;
     }
+    const cap = CAPO_RE.exec(line);
+    if (cap) {
+      if (cap[1] && +cap[1] <= 11) capo = +cap[1];
+      continue;
+    }
+    if (NOTE_RE.test(line)) { lines.push({ type: 'note', text: line.trim() }); continue; }
+    if (TAB_RE.test(line)) continue;
     const inline = parseInline(line);
     if (inline) {
       noteGerman(inline.chords);
-      if (inline.lyrics.trim()) lines.push({ type: 'line', lyrics: inline.lyrics, chords: inline.chords, key: phraseKey(inline.lyrics) });
-      else lines.push({ type: 'chords', chords: inline.chords });
+      const indent = inline.lyrics.length - inline.lyrics.trimStart().length;
+      const chords = inline.chords.map((c) => ({ pos: Math.max(0, c.pos - indent), chord: c.chord }));
+      if (inline.lyrics.trim()) words(src[i], inline.lyrics.trimStart(), chords);
+      else lines.push({ type: 'chords', chords });
       continue;
     }
-    if (isChordLine(line)) {
-      const chords = tokens(line).filter((t) => isChord(t.text)).map((t) => ({ pos: t.pos, chord: t.text }));
+    const chords = chordLine(line);
+    if (chords) {
       noteGerman(chords);
-      const next = src[i + 1];
-      if (next && next.trim() && !isChordLine(next) && !SECTION_RE.test(next.trim()) && !parseInline(next)) {
+      const next = src[i + 1] && src[i + 1].text;
+      if (next && next.trim() && !chordLine(next) && !SECTION_RE.test(next.trim()) && !isService(next) && !parseInline(next)) {
         // Отступ текста сдвигает и позиции аккордов.
         const indent = next.length - next.trimStart().length;
-        const lyrics = next.trimStart();
-        lines.push({
-          type: 'line',
-          lyrics,
-          chords: chords.map((c) => ({ pos: Math.max(0, c.pos - indent), chord: c.chord })),
-          key: phraseKey(lyrics),
-        });
+        words(src[i + 1], next.trimStart(), chords.map((c) => ({ pos: Math.max(0, c.pos - indent), chord: c.chord })));
         i++;
       } else {
         lines.push({ type: 'chords', chords });
       }
       continue;
     }
-    const lyrics = line.trim();
-    lines.push({ type: 'line', lyrics, chords: [], key: phraseKey(lyrics) });
+    words(src[i], line.trim(), []);
   }
   while (lines.length && lines[lines.length - 1].type === 'break') lines.pop();
-  return { lines, german };
+  return { lines, german, capo };
+}
+
+/** Переносит мелодии и результаты, записанные под старыми ключами фраз. */
+export function migrateMelodies(song) {
+  if (!song || !song.melodies) return;
+  for (const l of parseSong(song.text).lines) {
+    if (l.type !== 'line' || !l.oldKey || l.oldKey === l.key) continue;
+    if (song.melodies[l.oldKey]) {
+      if (!song.melodies[l.key]) song.melodies[l.key] = song.melodies[l.oldKey];
+      delete song.melodies[l.oldKey];
+    }
+    for (const r of song.results || []) if (r.key === l.oldKey) r.key = l.key;
+  }
 }
 
 /**
@@ -164,12 +244,3 @@ export function uniquePhrases(parsed) {
   }
   return out;
 }
-
-/** Подсказка про каподастр для сдвига вверх. */
-export function capoHint(semis) {
-  const s = ((semis % 12) + 12) % 12;
-  if (s === 0 || s > 7) return '';
-  return `Гитара: каподастр на ${s}-м ладу и исходные аккорды дают ту же тональность.`;
-}
-
-export { parseChord };

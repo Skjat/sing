@@ -46,8 +46,18 @@ export function planView(root) {
 
     const last = state.weekly[state.weekly.length - 1];
 
+    const finished = week === 12 && done >= WEEK_TARGET
+      ? h('div.card.note-card',
+        h('h3', 'План пройден'),
+        h('p', 'Двенадцать недель позади. Повторите диагностику, чтобы увидеть, насколько вырос голос, и идите на второй круг: ноты и допуски подстроятся под новый диапазон.'),
+        h('div.row',
+          h('button.btn', { onclick: () => go('onboarding') }, 'Диагностика'),
+          h('button.btn.primary', { onclick: () => advance(6) }, 'Второй круг с 6-й недели')))
+      : null;
+
     root.append(h('div.page',
       h('header.top', h('div', h('small.muted', 'План развития'), h('h1', '12 недель'))),
+      finished,
       h('div.card.hero',
         h('small', `Сейчас: неделя ${week}`),
         h('h2', WEEKS[week - 1].title),
@@ -123,7 +133,7 @@ export function planView(root) {
           h('button.btn.primary', {
             onclick: () => {
               state.weekly.push({ date: new Date().toISOString(), week, data: d });
-              if (target !== week) setWeek(target);
+              setWeek(target);
               state.plan.override = { week: target, session: d.session.filter((id) => LIB[id]), focus: d.focus.join(' ') };
               state.draft = null;
               saveNow();

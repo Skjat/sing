@@ -59,6 +59,13 @@ export function toast(msg, kind = '') {
   toastTimer = setTimeout(() => { el.className = ''; }, 3200);
 }
 
+const openSheets = new Set();
+
+/** Закрывает все шторки — при переходе на другой экран. */
+export function closeSheets() {
+  for (const close of [...openSheets]) close();
+}
+
 /**
  * Лист снизу. content — узел или функция (close) → узел.
  * Возвращает функцию закрытия.
@@ -66,6 +73,7 @@ export function toast(msg, kind = '') {
 export function sheet(title, content) {
   const back = h('div.sheet-back');
   const close = () => {
+    openSheets.delete(close);
     back.classList.remove('open');
     setTimeout(() => back.remove(), 200);
   };
@@ -76,6 +84,7 @@ export function sheet(title, content) {
   back.append(box);
   back.addEventListener('click', (e) => { if (e.target === back) close(); });
   document.body.append(back);
+  openSheets.add(close);
   requestAnimationFrame(() => back.classList.add('open'));
   return close;
 }
@@ -151,6 +160,7 @@ const ICONS = {
   today: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
   plan: svg('<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>'),
   songs: svg('<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>'),
+  guitar: svg('<path d="M14.2 9.8 20 4M18.4 2.8l2.8 2.8"/><path d="M14.6 9.4c1.2 1.4.9 3-.4 4-1 .7-1.2 1.5-1.3 2.7-.2 2.6-2.2 4.9-5 4.9A5.1 5.1 0 0 1 3 15.9c0-2.8 2.300-4.700 4.900-4.900 1.200-.1 2-.3 2.700-1.300 1-1.300 2.600-1.500 4-.3z"/><circle cx="9.300" cy="14.700" r="1.600"/>'),
   teacher: svg('<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>'),
   progress: svg('<path d="M4 19V5M4 19h16"/><path d="M8 15l3.5-4 3 2.5L19 8"/>'),
   gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.8 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.8-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3.1 14H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3.1V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.8 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.8h.1a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1.1z"/>'),

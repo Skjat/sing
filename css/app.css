@@ -138,8 +138,8 @@ b.bad, .bad { color: var(--bad); }
 .card.note-card { border: 1px solid var(--accent); }
 .card.warn-card { border: 1px solid var(--warn); }
 .card.empty { align-items: flex-start; }
-details.card summary { font-weight: 650; cursor: pointer; }
-details.card[open] summary { margin-bottom: 4px; }
+details.card summary { font-weight: 650; cursor: pointer; padding: 10px 0; margin: -10px 0; }
+details.card[open] summary { margin-bottom: 0; }
 
 .meter { height: 6px; border-radius: 3px; background: var(--surface2); overflow: hidden; }
 .card.hero .meter { background: var(--bg); }
@@ -376,6 +376,8 @@ ol.steps { gap: 10px; }
 }
 .run-foot.col { flex-direction: column; align-items: stretch; }
 .run-foot .btn { flex: 1; }
+.run-foot.col .btn { flex: none; }
+.run-foot.col .row > .btn { flex: 1; }
 .run-foot .btn.wide { flex: 2; }
 .run-top { text-align: center; display: flex; flex-direction: column; gap: 4px; min-height: 92px; justify-content: center; }
 .run-status { font-size: 25px; }
@@ -461,7 +463,7 @@ canvas.roll { width: 100%; height: 100%; display: block; position: absolute; ins
 .card.result h4 { margin-top: 6px; }
 
 details.legend { font-size: 14px; color: var(--muted); padding: 0 4px; }
-details.legend summary { cursor: pointer; font-weight: 600; min-height: 32px; display: flex; align-items: center; }
+details.legend summary { cursor: pointer; font-weight: 600; min-height: 44px; display: flex; align-items: center; }
 details.legend ul { margin-top: 6px; }
 
 .degrees-wrap { display: flex; flex-direction: column; gap: 4px; }
@@ -620,3 +622,54 @@ details.table td:last-child { text-align: right; font-variant-numeric: tabular-n
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* ---------- Под гитару ---------- */
+
+.row-btn.feature { background: linear-gradient(160deg, var(--surface2), var(--surface)); }
+.row-btn.feature .ic { color: var(--accent); width: 26px; height: 26px; flex: none; }
+
+.run-stage.beats { flex-direction: column; }
+.run-stage.beats .mic-level { position: static; max-width: none; padding: 10px 14px; }
+.beat-stage {
+  flex: 1; min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain;
+  padding: 14px 12px 6px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.beat-line { display: flex; gap: 8px; opacity: 0.55; transition: opacity 0.2s; }
+.beat-line.on { opacity: 1; }
+.beat-stage.words .beat-line { flex-wrap: wrap; row-gap: 6px; }
+.beat-seg {
+  min-width: 0; flex: 1 1 0;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 8px 8px 9px; border-radius: 12px;
+  background: var(--bg);
+}
+.beat-stage.words .beat-seg { flex: 0 1 auto; }
+.beat-seg.on { background: var(--surface2); box-shadow: inset 0 0 0 2px var(--accent); }
+.beat-seg b { font-size: 21px; line-height: 1.1; color: var(--accent); }
+.beat-seg.held b { opacity: 0.5; }
+.beat-seg span { font-size: 18px; line-height: 1.25; }
+.beat-dots { display: flex; gap: 5px; flex-wrap: wrap; }
+.beat-dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--line); }
+.beat-dots i.cur { background: var(--accent); transform: scale(1.35); }
+.beat-dots i.ok { background: var(--ok); }
+.beat-dots i.warn { background: var(--warn); }
+.beat-dots i.miss { background: var(--bad); }
+/* Телефон лежит на столе: аккорд должен читаться издалека. */
+.run-top.far .run-status { font-size: 46px; line-height: 1.05; }
+.run-top.far .run-sub { font-size: 18px; }
+.run-top.far .run-big { font-size: 22px; }
+
+.tempo { display: flex; flex-direction: column; gap: 10px; }
+.tempo .btn { align-self: flex-start; }
+
+.pass-list { list-style: none; padding: 0; gap: 0; }
+.pass-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.pass-list li:last-child { border-bottom: 0; }
+.pass-list li > span { display: flex; flex-direction: column; }
+
+.sg.tap { appearance: none; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; padding: 4px 0; cursor: pointer; }
+.sg.tap:active { background: var(--surface2); border-radius: 8px; }
+.ch.held { opacity: 0.45; }
+.ch sup { font-size: 10px; line-height: 0; margin-left: 2px; color: var(--muted); }

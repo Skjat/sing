@@ -1,7 +1,7 @@
 // Учитель: запросы к Claude API через официальный SDK (собран в vendor/ для работы без сборки).
 
 import Anthropic, { jsonSchemaOutputFormat } from '../vendor/anthropic-sdk.js';
-import { state, sessionsThisWeek } from './store.js';
+import { state, sessionsThisWeek, dayKey } from './store.js';
 import { LIB, WEEKS, stageOf, toleranceFor } from './curriculum.js';
 import { noteName, guessVoiceType } from './music.js';
 import { parseSong, uniquePhrases } from './songparse.js';
@@ -37,6 +37,7 @@ const SYSTEM = `Вы — преподаватель вокала в прилож
 - reps — то же по высоте: «от какой ноты начат повтор : попадания / смещение».
 - lagSec — на сколько секунд позже отсчёта ученик вступает. Оценку это не снижает, но говорит о несобранном вдохе.
 - beyond — ноты за пределами измеренного диапазона (упражнения на расширение с девятой недели). В основной процент они не входят.
+- упражнения «под гитару» (идентификаторы gtr-…, шаги песни «под гитару»). Приложение слышит удары по струнам даже во время пения. passes — проходы: score — доля сильных долей, сыгранных вовремя; jitterMs — неровность боя в миллисекундах (до 25 — ровно, больше 50 — заметно на слух); driftPct — уход темпа, больше нуля — ускоряется; changeLateMs и changeMissed — опоздания и пропуски на смене аккорда; hard — самая трудная смена. Сравнивайте проход без голоса (voice: false) с проходом с голосом: разница показывает, насколько пение отвлекает руку. chordsOk — сколько аккордов узнал микрофон, это ненадёжно. Высоту голоса под гитару приложение не измеряет: её видно только в «Гитара молчит» (dropout) и в шаге песни «Проверка без гитары», где ученик повторяет спетое без инструмента; bias там показывает, куда голос уходит без опоры.
 - tip — совет, который приложение уже показало ученику сразу после упражнения по простым правилам. Не повторяйте его дословно: углубите, уточните или поправьте, если данные говорят о другом.
 
 Ваша память
@@ -47,6 +48,7 @@ const SYSTEM = `Вы — преподаватель вокала в прилож
 - Опирайтесь на упражнения из библиотеки приложения и называйте их так же, как они названы там.
 - Объясняйте причину простыми словами: что происходит с голосом и почему упражнение помогает.
 - Хвалите только за то, что видно в данных. Не преувеличивайте успехи и не драматизируйте неудачи.
+- Совмещение игры и пения разбирайте отдельно: сначала ровная рука без голоса, потом «м», потом слова. Аппликатуры, схемы грифа и настройку гитары не объясняйте — ученик их знает.
 - Когда уместно, подсказывайте, как использовать инструмент: взять ноту на фортепиано, дать себе аккорд на гитаре перед фразой.
 - Не ставьте диагнозов и не определяйте тип голоса окончательно — в приложении он ориентировочный.
 
@@ -92,9 +94,9 @@ function memoryLines() {
   if (reviews.length || lastWeekly) lines.push('', 'ВАШИ ПРОШЛЫЕ РАЗБОРЫ (от старых к новым):');
   if (lastWeekly) {
     const d = lastWeekly.data;
-    lines.push(`[${lastWeekly.date.slice(0, 10)}, недельный разбор, неделя ${lastWeekly.week}] ${d.summary} На чём сосредоточиться: ${d.focus.join('; ')}`);
+    lines.push(`[${dayKey(lastWeekly.date)}, недельный разбор, неделя ${lastWeekly.week}] ${d.summary} На чём сосредоточиться: ${d.focus.join('; ')}`);
   }
-  for (const s of reviews) lines.push(`[${s.date.slice(0, 10)}, разбор занятия] ${clip(s.review.replace(/\s+/g, ' '), 700)}`);
+  for (const s of reviews) lines.push(`[${dayKey(s.date)}, разбор занятия] ${clip(s.review.replace(/\s+/g, ' '), 700)}`);
   return lines;
 }
 
@@ -111,11 +113,12 @@ function songSummary(song) {
   for (const r of song.results) last[r.key] = r;
   return {
     title: song.title, artist: song.artist || undefined,
-    transpose: song.transpose, phrases: phrases.length, withMelody: withMelody.length, melodyRange: mel,
+    transpose: song.transpose, capo: song.capo || undefined, phrases: phrases.length, withMelody: withMelody.length, melodyRange: mel,
     phraseResults: phrases.filter((p) => last[p.key]).map((p) => ({
-      text: p.lyrics, hitRate: last[p.key].hitRate, avgAbs: last[p.key].avgAbs, bias: last[p.key].bias, date: last[p.key].date.slice(0, 10),
+      text: p.lyrics, hitRate: last[p.key].hitRate, avgAbs: last[p.key].avgAbs, bias: last[p.key].bias, date: dayKey(last[p.key].date),
     })),
-    takes: song.takes.slice(-3).map((t) => ({ date: t.date.slice(0, 10), mode: t.mode, selfRating: t.rating, note: t.note || undefined, hitRate: t.score ?? undefined })),
+    withGuitar: song.guitar && song.guitar.runs && song.guitar.runs.length ? song.guitar.runs.slice(-6).map((r) => ({ ...r, date: dayKey(r.date) })) : undefined,
+    takes: song.takes.slice(-3).map((t) => ({ date: dayKey(t.date), mode: t.mode, selfRating: t.rating, note: t.note || undefined, hitRate: t.score ?? undefined })),
   };
 }
 
@@ -134,6 +137,7 @@ export function buildContext(opts = {}) {
   }
   lines.push(`План: неделя ${week} из 12, этап «${stageOf(week).title}», тема «${w.title}». Цель недели: ${w.goal}`);
   lines.push(`Допуск на этой неделе: ±${toleranceFor(week)} центов. Занятий на этой неделе: ${sessionsThisWeek()}.`);
+  lines.push(`Гитара в занятии: ${state.settings.guitarDaily ? 'упражнение добавляется каждый день' : 'только по желанию ученика'}.`);
   lines.push(`Опорный звук: ${state.settings.refMode === 'own' ? 'свой инструмент' : 'играет приложение'}${state.settings.headphones ? ', занимается в наушниках' : ''}.`);
   if (state.plan.override && state.plan.override.week === week && state.plan.override.focus) {
     lines.push(`Ваш прошлый акцент на эту неделю: ${state.plan.override.focus}`);
@@ -143,7 +147,7 @@ export function buildContext(opts = {}) {
     lines.push('', 'ПОСЛЕДНИЕ ЗАНЯТИЯ (от старых к новым), JSON:');
     for (const s of recent) {
       lines.push(JSON.stringify({
-        date: s.date.slice(0, 10), week: s.week, kind: s.kind === 'session' ? 'занятие по плану' : s.kind === 'song' ? 'песня' : 'отдельное упражнение',
+        date: dayKey(s.date), week: s.week, kind: s.kind === 'session' ? 'занятие по плану' : s.kind === 'song' ? 'песня' : 'отдельное упражнение',
         minutes: Math.round((s.sec || 0) / 60), selfReport: s.report || undefined,
         results: (s.results || []).map(compactResult),
       }));
@@ -238,7 +242,7 @@ export async function weeklyReview() {
     week < 12 ? `Состав по умолчанию на неделе ${next} («${WEEKS[next - 1].title}»): ${WEEKS[next - 1].session.join(', ')}.` : 'Это последняя неделя плана.',
     'Решите, переходить ли дальше. Переходите, если основные упражнения недели даются стабильно (ориентир — попадание от 70% и без жалоб на голос). При жалобах на голос выбирайте ease и щадящий состав.',
     'Обновите заметки об ученике (поле notes): перепишите прежние заметки с учётом этой недели, устаревшее уберите.',
-    'Составьте занятие на следующую неделю: возьмите за основу состав по умолчанию для той недели, на которой ученик окажется после вашего решения, и замените одно-два упражнения, если данные показывают конкретную слабость. Начинайте с дыхания или разогрева, заканчивайте упражнением cooldown.',
+    'Составьте занятие на следующую неделю: возьмите за основу состав по умолчанию для той недели, на которой ученик окажется после вашего решения, и замените одно-два упражнения, если данные показывают конкретную слабость. Начинайте с дыхания или разогрева, заканчивайте упражнением cooldown. Упражнения с гитарой (gtr-…) ставьте не больше одного и только если ученик ими уже занимался или просил об этом.',
   ].join('\n');
   const msg = await client().beta.messages.parse({
     ...baseParams({ sessions: 12 }),
@@ -273,10 +277,14 @@ export function explainError(e) {
 
 // ---------- Готовые задания для учителя ----------
 
-export const sessionReviewPrompt = (session) =>
-  `Разберите занятие, которое я только что закончил (${session.date.slice(0, 10)}). Оно последнее в списке занятий. ` +
-  'Скажите, что получилось, что нет, и что мне сделать иначе на следующем занятии. ' +
-  'Если у вас есть прошлый разбор, начните с того, выполнил ли я прошлый совет и изменились ли цифры.';
+export function sessionReviewPrompt(session) {
+  const last = state.sessions[state.sessions.length - 1] === session;
+  const what = last
+    ? `Разберите занятие, которое я только что закончил (${dayKey(session.date)}). Оно последнее в списке занятий. `
+    : `Разберите моё занятие от ${dayKey(session.date)}. Вот его данные, JSON: ${JSON.stringify({ week: session.week, selfReport: session.report || undefined, results: (session.results || []).map(compactResult) })} `;
+  return what + 'Скажите, что получилось, что нет, и что мне сделать иначе на следующем занятии. '
+    + 'Если у вас есть прошлый разбор, начните с того, выполнил ли я прошлый совет и изменились ли цифры.';
+}
 
 export const songReviewPrompt = (song) =>
   `Разберите мою работу над песней «${song.title}». Данные о ней есть в разделе «ПЕСНИ». ` +

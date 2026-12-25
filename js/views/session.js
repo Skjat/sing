@@ -1,7 +1,7 @@
 // Занятие по плану и отдельное упражнение.
 
 import { state, save, saveNow, uid, dayKey, activeSong, lastResultOf } from '../store.js';
-import { h, clear, go, toast, renderText } from '../ui.js';
+import { h, clear, go, toast, renderText, plural } from '../ui.js';
 import { mountRunner, resultShort } from '../runner.js';
 import { stopMic } from '../audio.js';
 import { LIB, resolve, sessionItems } from '../curriculum.js';
@@ -10,32 +10,49 @@ import { hasKey, streamReply, explainError, sessionReviewPrompt } from '../claud
 const FEEL = ['Легко', 'Нормально', 'Тяжело'];
 const VOICE = ['Свежий', 'Немного устал', 'Сильно устал'];
 
-/** Блок с потоковым разбором учителя. onDone получает готовый текст. */
-export function teacherBlock(prompt, onDone) {
+const jobs = new Map();
+export const reviewBusy = () => jobs.size > 0;
+
+/** Запрос разбора живёт сам по себе: если уйти с экрана, ответ всё равно сохранится. */
+function teacherJob(key, prompt, save) {
+  if (jobs.has(key)) return jobs.get(key);
+  const job = { text: '', status: 'run', error: null, listen: null };
+  jobs.set(key, job);
+  const tell = () => { if (job.listen) job.listen(); };
+  streamReply([{ role: 'user', content: prompt }], (text) => { job.text = text; tell(); }).text
+    .then((text) => { job.text = text; job.status = 'done'; save(text); })
+    .catch((e) => { job.error = e; job.status = 'error'; })
+    .finally(() => { jobs.delete(key); tell(); });
+  return job;
+}
+
+/**
+ * Блок с разбором учителя. key — что разбираем, save(text) сохраняет готовый текст.
+ * Возвращает { el, detach }.
+ */
+export function teacherBlock(key, prompt, save) {
   const box = h('div.teacher-box');
   if (!hasKey()) {
     box.append(h('p.muted', 'Чтобы получать разбор учителя, добавьте ключ API в настройках.'),
       h('button.btn.ghost', { onclick: () => go('settings') }, 'В настройки'));
-    return { el: box, abort() {} };
+    return { el: box, detach() {} };
   }
-  let req = null;
-  const run = () => {
+  let job = null;
+  const draw = () => {
     clear(box);
-    const out = h('div.stream');
-    box.append(h('p.muted.pulse', 'Учитель смотрит результаты…'), out);
-    req = streamReply([{ role: 'user', content: prompt }], (text) => {
-      if (box.firstChild && box.firstChild.classList.contains('pulse')) box.firstChild.remove();
-      clear(out).append(renderText(text));
-    });
-    req.text.then((text) => {
-      clear(box).append(renderText(text));
-      if (onDone) onDone(text);
-    }).catch((e) => {
-      clear(box).append(h('p.error', explainError(e)), h('button.btn.ghost', { onclick: run }, 'Повторить'));
-    });
+    if (job.status === 'error') {
+      box.append(h('p.error', explainError(job.error)), h('button.btn.ghost', { onclick: run }, 'Повторить'));
+    } else if (!job.text) {
+      box.append(h('p.muted.pulse', 'Учитель смотрит результаты…'), h('p.hint', 'Можно не ждать: разбор сохранится в журнале на вкладке «Прогресс».'));
+    } else box.append(renderText(job.text));
+  };
+  const run = () => {
+    job = teacherJob(key, prompt, save);
+    job.listen = draw;
+    draw();
   };
   run();
-  return { el: box, abort: () => req && req.abort() };
+  return { el: box, detach: () => { if (job) job.listen = null; } };
 }
 
 export function sessionView(root) {
@@ -77,13 +94,15 @@ export function sessionView(root) {
     stopMic();
     const song = activeSong();
     const today = dayKey();
-    const practiced = song ? song.results.filter((r) => r.date.slice(0, 10) === today) : [];
+    const practiced = song ? song.results.filter((r) => dayKey(r.date) === today) : [];
+    const withGuitar = song && song.guitar ? (song.guitar.runs || []).filter((r) => dayKey(r.date) === today) : [];
+    const worked = practiced.length + withGuitar.length > 0;
     const finish = (skipped) => {
       draft.results.push(skipped || !song
         ? { id: 'song', title: LIB.song.title, type: 'song', skipped: true }
         : {
           id: 'song', title: `Песня «${song.title}»`, type: 'song', cat: 'Песня', score: practiced.length ? Math.round(practiced.reduce((a, r) => a + r.hitRate, 0) / practiced.length) : null,
-          m: { song: song.title, attempts: practiced.length, phrases: practiced.slice(-8).map((r) => ({ text: r.lyrics, hitRate: r.hitRate, bias: r.bias })) },
+          m: { song: song.title, attempts: practiced.length, guitar: withGuitar.length ? withGuitar.slice(-4) : undefined, phrases: practiced.slice(-8).map((r) => ({ text: r.lyrics, hitRate: r.hitRate, bias: r.bias })) },
         });
       saveNow();
       next();
@@ -98,13 +117,15 @@ export function sessionView(root) {
           h('h3', song ? `«${song.title}»` : 'Песня не выбрана'),
           h('ol', LIB.song.how.map((t) => h('li', t))),
           h('p.feel', LIB.song.feel)),
-        practiced.length
+        worked
           ? h('div.card', h('h3', 'Сегодня отработано'),
+            withGuitar.length ? h('p.muted', `Под гитару: ${withGuitar.length} ${plural(withGuitar.length, 'проход', 'прохода', 'проходов')}, лучший — ${Math.max(...withGuitar.map((r) => r.score))}%`) : null,
             h('ul.phrase-scores', practiced.slice(-6).map((r) => h('li', h('span', r.lyrics), h('b', { class: r.hitRate >= 75 ? 'ok' : r.hitRate >= 45 ? 'warn' : 'bad' }, `${r.hitRate}%`)))))
           : h('p.hint', 'Откройте песню, поработайте над фразами и вернитесь сюда — занятие продолжится с этого места.')),
       h('div.run-foot',
         song ? h('button.btn.primary.wide', { onclick: () => go('song/' + song.id) }, 'Открыть песню') : null,
-        h('button.btn' + (practiced.length ? '.primary' : '.ghost'), { onclick: () => finish(!practiced.length) }, practiced.length ? 'Дальше' : 'Пропустить'))));
+        song && song.guitar && song.guitar.runs && song.guitar.runs.length ? h('button.btn', { onclick: () => go('guitar/' + song.id) }, 'Под гитару') : null,
+        h('button.btn' + (worked ? '.primary' : '.ghost'), { onclick: () => finish(!worked) }, worked ? 'Дальше' : 'Пропустить'))));
   }
 
   function report() {
@@ -150,7 +171,7 @@ export function sessionView(root) {
 
   function summary(session) {
     clear(root);
-    teacher = teacherBlock(sessionReviewPrompt(session), (text) => { session.review = text; saveNow(); });
+    teacher = teacherBlock(session.id, sessionReviewPrompt(session), (text) => { session.review = text; saveNow(); });
     root.append(h('div.page',
       h('h1', 'Занятие сохранено'),
       h('div.card',
@@ -165,7 +186,7 @@ export function sessionView(root) {
   }
 
   next();
-  return () => { drop(); if (teacher) teacher.abort(); };
+  return () => { drop(); if (teacher) teacher.detach(); };
 }
 
 /** Отдельное упражнение вне занятия. */

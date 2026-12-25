@@ -162,6 +162,73 @@ function exhaleTip(m) {
   return out;
 }
 
+// ---------- Под гитару ----------
+
+function strumTip(m) {
+  const passes = m.passes || [];
+  if (!passes.length) return ['Данных не набралось: упражнение прервано до конца первого прохода.'];
+  const last = passes[passes.length - 1];
+  if (last.beats && last.missed / last.beats > 0.6) {
+    return ['Приложение почти не слышало ударов. Положите телефон ближе к гитаре, в 30–50 см от розетки, и играйте медиатором или ногтем.'];
+  }
+  const out = [];
+  const alone = passes.find((p) => !p.voice);
+  const sung = [...passes].reverse().find((p) => p.voice);
+  // Смена аккорда — самая частая причина сбоя, её называем первой.
+  const hard = (sung && sung.hard) || (alone && alone.hard);
+  if (hard) {
+    const how = hard.missed ? `на «раз» удара нет: пропусков — ${hard.missed}` : `новый аккорд приходит позже на ${hard.lateMs} мс`;
+    out.push(`Труднее всего смена ${hard.from} → ${hard.to}: ${how}. Поиграйте только эти два аккорда по два удара, а пальцы снимайте уже на последнем ударе такта.`);
+  }
+  if (alone && sung && alone.jitterMs != null && sung.jitterMs != null && sung.jitterMs - alone.jitterMs >= 15 && sung.score < 85) {
+    out.push(`Голос сбивает бой: неровность выросла с ${alone.jitterMs} до ${sung.jitterMs} мс. Вернитесь на шаг: пойте на «м» и бейте только на «раз» и «три», пока рука не перестанет вас слушать.`);
+  } else if (!sung && alone.jitterMs != null && alone.jitterMs > 45 && !hard) {
+    out.push(`Бой неровный (${alone.jitterMs} мс) ещё без голоса. Сначала добейтесь ровной руки: замедлите темп и качайте кистью непрерывно, даже между ударами.`);
+  }
+  if (last.driftPct != null && Math.abs(last.driftPct) >= 3) {
+    out.push(last.driftPct > 0
+      ? `К концу вы ускоряетесь на ${Math.round(last.driftPct)}%. Обычно подгоняют трудные места: топайте ногой на каждую долю.`
+      : `К концу вы замедляетесь на ${Math.round(-last.driftPct)}%. Темп тянет вниз смена аккордов или вдох: вдыхайте в ритме, на последней доле такта.`);
+  }
+  if (last.chordsTotal && last.chordsOk / last.chordsTotal < 0.5 && !hard) {
+    out.push(`Приложение узнало ${last.chordsOk} аккордов из ${last.chordsTotal}. Проверьте строй гитары и прижаты ли все струны; если на слух всё верно — не обращайте внимания, микрофон телефона может ошибаться.`);
+  }
+  if (!out.length) {
+    out.push(last.score >= 85
+      ? `Ровно: ${last.score}% долей вовремя. Прибавьте темп до ${m.bpm + 6} или перейдите к следующему шагу.`
+      : `Вовремя ${last.score}% долей. Замедлите темп до ${Math.max(40, m.bpm - 8)} и верните скорость, когда станет больше 85%.`);
+  }
+  return out.slice(0, 3);
+}
+
+function dropoutTip(m) {
+  if (!m.notes) return ['Данных не набралось: упражнение прервано до первой проверки.'];
+  if (m.missed / m.notes > 0.5) return ['Без гитары голоса почти не слышно. Глушите струны сразу после первого повтора и пойте второй так же уверенно, как первый.'];
+  const out = [];
+  if (m.biasCents != null && Math.abs(m.biasCents) >= 18) {
+    out.push(m.biasCents < 0
+      ? `Без гитары вы уходите вниз ${cents(m.biasCents)}. Голос держался за инструмент: перед вторым повтором пропойте первую ноту про себя и не убавляйте выдох.`
+      : `Без гитары вы уходите вверх ${cents(m.biasCents)}. Обычно так бывает, когда поют громче, чтобы заполнить тишину: сохраните прежнюю громкость.`);
+  }
+  const rounds = (m.rounds || []).slice().sort((a, b) => a.hitRate - b.hitRate);
+  if (rounds.length > 1 && rounds[0].hitRate < 60) {
+    out.push(rounds[0].lyrics ? `Меньше всего держится фраза «${rounds[0].lyrics}» (${rounds[0].hitRate}%). Разучите её отдельно, без гитары.` : `Слабее всего получилось от аккорда ${rounds[0].chord} (${rounds[0].hitRate}%). Повторите его в упражнении «Нота из аккорда».`);
+  }
+  if (!out.length) out.push(m.hitRate >= 80 ? `Голос держит высоту сам: ${m.hitRate}% попаданий без гитары. Можно петь песню целиком.` : `Без гитары попадание ${m.hitRate}%. Удлините паузу: заглушите струны, пропойте начало про себя и только потом вступайте.`);
+  return out;
+}
+
+function chordNoteTip(m) {
+  const items = m.items || [];
+  if (!items.length) return ['Данных не набралось: приложение не дождалось аккорда. Играйте чуть громче и ближе к телефону.'];
+  const rate = (d) => { const l = items.filter((i) => i.degree === d); return l.length ? l.filter((i) => i.ok).length / l.length : null; };
+  const third = rate('терция');
+  const root = rate('основной тон');
+  if (root != null && root < 0.6) return ['Начните с основного тона: это самая низкая струна аккорда. Сыграйте её отдельно, спойте, затем возьмите весь аккорд и найдите её снова.'];
+  if (third != null && third < 0.6) return ['Труднее всего терция — средний звук, от которого аккорд весёлый или грустный. Спойте от основного тона «до-ре-ми» и остановитесь на третьем звуке; в минорных аккордах он на полутон ниже.'];
+  return [m.hitRate >= 85 ? 'Вы уверенно находите звуки внутри аккорда. Так же ищите первую ноту песни: возьмите её первый аккорд и вслушайтесь.' : 'Не спешите петь: дайте аккорду прозвучать две-три секунды и подпойте его про себя.'];
+}
+
 /** Совет по результату упражнения: массив из одной-трёх фраз. */
 export function tipFor(res, ex) {
   if (!res || res.skipped) return [];
@@ -174,6 +241,9 @@ export function tipFor(res, ex) {
     case 'echo': return echoTip(m);
     case 'glide': return glideTip(m);
     case 'exhale': return exhaleTip(m);
+    case 'strum': return strumTip(m);
+    case 'dropout': return dropoutTip(m);
+    case 'chordnote': return chordNoteTip(m);
     case 'breath': return ['На вдохе плечи остаются на месте, расходятся живот и нижние рёбра. Если кружится голова — дышите обычно.'];
     default: return [];
   }
@@ -196,6 +266,9 @@ export function compareWithPrev(res, prev) {
     case 'perform':
     case 'match':
     case 'echo':
+    case 'strum':
+    case 'dropout':
+    case 'chordnote':
       return line(prev.score, res.score, '%');
     case 'exhale': return line(a.bestSec, b.bestSec, ' с');
     case 'sustain': return sustainCompare(a, b, line);
